@@ -11,6 +11,21 @@ import {
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
+  // 0. Reject malformed Next-Action / Server Reference ID probes (e.g., Next-Action: x)
+  // This application uses explicit /api/* Route Handlers rather than Server Actions;
+  // blocking invalid Server Reference IDs at the middleware edge prevents scanner probes
+  // from reaching Next.js App Router action resolution.
+  const nextActionHeader = request.headers.get('next-action');
+  if (nextActionHeader !== null && !pathname.startsWith('/api')) {
+    const trimmedActionId = nextActionHeader.trim();
+    if (!/^[a-f0-9]{40,42}$/i.test(trimmedActionId)) {
+      return NextResponse.json(
+        { success: false, error: 'Invalid Server Action reference ID.' },
+        { status: 400 }
+      );
+    }
+  }
+
   // 1. Hostname & Protocol Canonicalization (Phase 2 & Phase 4)
   const host = (request.headers.get('host') || '').toLowerCase();
   const proto = (request.headers.get('x-forwarded-proto') || '').toLowerCase();

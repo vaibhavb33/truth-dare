@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { NextRequest } from 'next/server';
 import { rateLimiter } from '@/lib/security/rateLimiter';
+import { middleware } from '../middleware';
 
 describe('Security & API Defense Unit Tests', () => {
   beforeEach(() => {
@@ -60,6 +62,59 @@ describe('Security & API Defense Unit Tests', () => {
       expect(isDecommissioned('/api/admin/auth')).toBe(true);
       expect(isDecommissioned('/api/questions')).toBe(false);
       expect(isDecommissioned('/games/truth-or-dare')).toBe(false);
+    });
+  });
+
+  describe('Malformed Server Action Probe Defense', () => {
+    it('rejects POST requests with malformed Next-Action header (e.g. "x") with HTTP 400', () => {
+      const req = new NextRequest('https://playtruthndare.com/', {
+        method: 'POST',
+        headers: new Headers({
+          host: 'playtruthndare.com',
+          'x-forwarded-proto': 'https',
+          'next-action': 'x',
+          'content-type': 'text/plain;charset=UTF-8',
+        }),
+      });
+
+      const res = middleware(req);
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects malformed Next-Action probes on localized, game, and room routes', () => {
+      for (const path of ['/games/truth-or-dare', '/en/games/most-likely-to', '/room/ABC123', '/admin']) {
+        const req = new NextRequest(`https://playtruthndare.com${path}`, {
+          method: 'POST',
+          headers: new Headers({
+            host: 'playtruthndare.com',
+            'x-forwarded-proto': 'https',
+            'next-action': 'x',
+          }),
+        });
+        const res = middleware(req);
+        expect(res.status).toBe(400);
+      }
+    });
+
+    it('does not block normal GET page navigation or /api/* Route Handlers', () => {
+      const normalGet = new NextRequest('https://playtruthndare.com/games/truth-or-dare', {
+        method: 'GET',
+        headers: new Headers({
+          host: 'playtruthndare.com',
+          'x-forwarded-proto': 'https',
+        }),
+      });
+      expect(middleware(normalGet).status).toBe(200);
+
+      const apiPost = new NextRequest('https://playtruthndare.com/api/rooms/heartbeat', {
+        method: 'POST',
+        headers: new Headers({
+          host: 'playtruthndare.com',
+          'x-forwarded-proto': 'https',
+          'content-type': 'application/json',
+        }),
+      });
+      expect(middleware(apiPost).status).toBe(200);
     });
   });
 });
