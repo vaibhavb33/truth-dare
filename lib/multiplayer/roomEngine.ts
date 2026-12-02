@@ -4,7 +4,7 @@
  * concurrency locks, duplicate prevention, host migration, and session restoration.
  */
 
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   MultiplayerRoom,
   Player,
@@ -29,6 +29,18 @@ function sanitizeName(rawName: string): string {
 
 function generateSessionToken(): string {
   return randomBytes(32).toString('hex');
+}
+
+function tokensMatch(supplied?: string, expected?: string): boolean {
+  if (!supplied || !expected || typeof supplied !== 'string' || typeof expected !== 'string') {
+    return false;
+  }
+  const suppliedBuf = Buffer.from(supplied, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (suppliedBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return timingSafeEqual(suppliedBuf, expectedBuf);
 }
 
 function generateCanonicalRoomId(): string {
@@ -253,11 +265,11 @@ export class RoomEngine {
     // 1. Reconnection Check: Does this player match an existing ID and token?
     if (params.playerId && params.sessionToken) {
       const existingPlayer = room.players.find((p) => p.id === params.playerId);
-      if (existingPlayer && existingPlayer.sessionToken === params.sessionToken) {
+      if (existingPlayer && tokensMatch(params.sessionToken, existingPlayer.sessionToken)) {
         existingPlayer.isConnected = true;
         existingPlayer.lastSeenAt = Date.now();
         room.updatedAt = Date.now();
-        this.emitEvent(room.roomCode, 'PLAYER_RECONNECTED', { player: existingPlayer });
+        this.emitEvent(room.roomCode, 'PLAYER_RECONNECTED', { player: this.sanitizePlayer(existingPlayer) });
         return {
           success: true,
           room,
@@ -273,11 +285,11 @@ export class RoomEngine {
     );
     if (nameCollision) {
       // If the duplicate player is disconnected and matching reconnect credentials are provided, reconnect them
-      if (!nameCollision.isConnected && params.sessionToken === nameCollision.sessionToken) {
+      if (!nameCollision.isConnected && tokensMatch(params.sessionToken, nameCollision.sessionToken)) {
         nameCollision.isConnected = true;
         nameCollision.lastSeenAt = Date.now();
         room.updatedAt = Date.now();
-        this.emitEvent(room.roomCode, 'PLAYER_RECONNECTED', { player: nameCollision });
+        this.emitEvent(room.roomCode, 'PLAYER_RECONNECTED', { player: this.sanitizePlayer(nameCollision) });
         return {
           success: true,
           room,
@@ -322,7 +334,7 @@ export class RoomEngine {
     room.playerCount = room.players.length;
     room.updatedAt = Date.now();
 
-    this.emitEvent(room.roomCode, 'PLAYER_JOINED', { player: newPlayer });
+    this.emitEvent(room.roomCode, 'PLAYER_JOINED', { player: this.sanitizePlayer(newPlayer) });
     return { success: true, room, playerId: newPlayerId, sessionToken: newSessionToken };
   }
 
@@ -353,7 +365,7 @@ export class RoomEngine {
       };
     }
 
-    if (player.sessionToken !== params.sessionToken) {
+    if (!tokensMatch(params.sessionToken, player.sessionToken)) {
       return {
         success: false,
         code: 'PERMISSION_DENIED',
@@ -364,7 +376,7 @@ export class RoomEngine {
     player.isConnected = true;
     player.lastSeenAt = Date.now();
     room.updatedAt = Date.now();
-    this.emitEvent(room.roomCode, 'PLAYER_RECONNECTED', { player });
+    this.emitEvent(room.roomCode, 'PLAYER_RECONNECTED', { player: this.sanitizePlayer(player) });
     return { success: true, room, player };
   }
 
@@ -374,26 +386,48 @@ export class RoomEngine {
   public heartbeat(params: {
     roomCode: string;
     playerId: string;
-  }): { success: boolean; room?: MultiplayerRoom; error?: string } {
-    const room = this.getRoom(params.roomCode);
-    if (!room) return { success: false, error: 'Room not found.' };
-
-    const player = room.players.find((p) => p.id === params.playerId);
-    if (player) {
-      player.lastSeenAt = Date.now();
-      player.isConnected = true;
+    sessionToken: string;
+  }): { success: boolean; room?: MultiplayerRoom; code?: RoomErrorCode; error?: string } {
+    const roomLookup = this.getRoomWithStatus(params.roomCode);
+    if (!roomLookup.room) {
+      return {
+        success: false,
+        code: roomLookup.code || 'ROOM_NOT_FOUND',
+        error: roomLookup.error || 'Room not found.',
+      };
     }
 
-    // Flag disconnected players who haven't pinged in > 35 seconds
+    const room = roomLookup.room;
+    const player = room.players.find((p) => p.id === params.playerId);
+    if (!player) {
+      return {
+        success: false,
+        code: 'PERMISSION_DENIED',
+        error: 'Player not found in this room.',
+      };
+    }
+
+    if (!tokensMatch(params.sessionToken, player.sessionToken)) {
+      return {
+        success: false,
+        code: 'PERMISSION_DENIED',
+        error: 'Invalid or missing session token.',
+      };
+    }
+
     const now = Date.now();
+    player.lastSeenAt = now;
+    player.isConnected = true;
+
+    // Flag disconnected players who haven't pinged in > 35 seconds
     room.players.forEach((p) => {
       if (p.lastSeenAt && now - p.lastSeenAt > 35000) {
         p.isConnected = false;
       }
     });
 
-    room.updatedAt = Date.now();
-    return { success: true, room };
+    room.updatedAt = now;
+    return { success: true, room: this.sanitizeRoomForPlayer(room, player.id) };
   }
 
   /**
@@ -483,11 +517,7 @@ export class RoomEngine {
     }
 
     // Validate session token (mandatory)
-    if (
-      !params.sessionToken ||
-      !player.sessionToken ||
-      params.sessionToken !== player.sessionToken
-    ) {
+    if (!tokensMatch(params.sessionToken, player.sessionToken)) {
       return {
         success: false,
         code: 'PERMISSION_DENIED',
@@ -1007,11 +1037,24 @@ export class RoomEngine {
   }
 
   /**
-   * Filter and sanitize room payload for secret voting privacy in Most Likely To
+   * Strip private authentication secrets from a player object before public serialization
+   */
+  public sanitizePlayer(player: Player): Player {
+    const { sessionToken: _sessionToken, ...safePlayer } = player;
+    return safePlayer;
+  }
+
+  /**
+   * Filter and sanitize room payload (strips player session tokens and hides uncompleted secret votes)
    */
   public sanitizeRoomForPlayer(room: MultiplayerRoom, playerId?: string): MultiplayerRoom {
+    const sanitizedPlayers = room.players.map((p) => this.sanitizePlayer(p));
+
     if (room.gameId !== 'most-likely-to') {
-      return room;
+      return {
+        ...room,
+        players: sanitizedPlayers,
+      };
     }
 
     const votedPlayerIds = Object.keys(room.votes || {});
@@ -1023,6 +1066,7 @@ export class RoomEngine {
     if (isVotingComplete) {
       return {
         ...room,
+        players: sanitizedPlayers,
         isVotingComplete: true,
         votedPlayerIds,
       };
@@ -1036,6 +1080,7 @@ export class RoomEngine {
 
     return {
       ...room,
+      players: sanitizedPlayers,
       isVotingComplete: false,
       votedPlayerIds,
       votes: maskedVotes,

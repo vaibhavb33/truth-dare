@@ -396,7 +396,7 @@ describe('Real-Time Multiplayer Rooms - Multi-Client Simulation Test Suite', () 
   // ==========================================
   describe('Phase 5: Heartbeat, Reconnection & Host Migration', () => {
     it('updates player lastSeenAt on heartbeat and flags inactive players', () => {
-      const { room, hostPlayerId } = roomEngine.createRoom({
+      const { room, hostPlayerId, sessionToken: aliceToken } = roomEngine.createRoom({
         gameId: 'truth-or-dare',
         categoryId: 'classic-party',
         hostName: 'Alice',
@@ -407,10 +407,11 @@ describe('Real-Time Multiplayer Rooms - Multi-Client Simulation Test Suite', () 
         playerName: 'Bob',
       });
 
-      // Bob sends heartbeat
+      // Bob sends authenticated heartbeat
       const hbResult = roomEngine.heartbeat({
         roomCode: room.roomCode,
         playerId: bob.playerId!,
+        sessionToken: bob.sessionToken!,
       });
       expect(hbResult.success).toBe(true);
       expect(hbResult.room?.players[1].isConnected).toBe(true);
@@ -418,10 +419,11 @@ describe('Real-Time Multiplayer Rooms - Multi-Client Simulation Test Suite', () 
       // Simulate Bob going silent for > 35 seconds
       room.players[1].lastSeenAt = Date.now() - 40000;
 
-      // Alice sends heartbeat; the engine flags Bob as disconnected
+      // Alice sends authenticated heartbeat; the engine flags Bob as disconnected
       const aliceHb = roomEngine.heartbeat({
         roomCode: room.roomCode,
         playerId: hostPlayerId,
+        sessionToken: aliceToken,
       });
       expect(aliceHb.room?.players[1].isConnected).toBe(false);
     });

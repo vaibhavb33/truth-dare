@@ -77,45 +77,66 @@ export function RoomClient({ roomCode }: RoomClientProps) {
   const roomRef = React.useRef(room);
   roomRef.current = room;
 
+  const getStoredSession = useCallback((): { playerId?: string; sessionToken?: string; playerName?: string } | null => {
+    if (typeof window === 'undefined') return null;
+    const savedSession = localStorage.getItem(storageKey) || localStorage.getItem(legacyStorageKey);
+    if (!savedSession) return null;
+    try {
+      return JSON.parse(savedSession);
+    } catch {
+      return null;
+    }
+  }, [storageKey, legacyStorageKey]);
+
+  const restoreSessionFromStorage = useCallback(async (): Promise<{ playerId: string; sessionToken: string } | null> => {
+    const parsed = getStoredSession();
+    if (!parsed?.playerId || !parsed?.sessionToken) {
+      return null;
+    }
+
+    setIsReconnecting(true);
+    try {
+      const res = await fetch('/api/rooms/reconnect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomCode,
+          playerId: parsed.playerId,
+          sessionToken: parsed.sessionToken,
+        }),
+      });
+      const data = await res.json();
+      if (data.success && data.player && data.room) {
+        const restoredToken = parsed.sessionToken;
+        setPlayerId(data.player.id);
+        setSessionToken(restoredToken);
+        setPlayerName(data.player.name);
+        setIsJoined(true);
+        setRoom(data.room);
+        setErrorMsg('');
+        return { playerId: data.player.id, sessionToken: restoredToken };
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      setIsReconnecting(false);
+    }
+  }, [getStoredSession, roomCode]);
+
   // 1. Session Restoration on Mount (Phase 5 Reconnection)
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const savedSession = localStorage.getItem(storageKey) || localStorage.getItem(legacyStorageKey);
-    if (savedSession) {
-      try {
-        const parsed = JSON.parse(savedSession);
-        if (parsed.playerId && parsed.sessionToken) {
-          setIsReconnecting(true);
-          fetch('/api/rooms/reconnect', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              roomCode,
-              playerId: parsed.playerId,
-              sessionToken: parsed.sessionToken,
-            }),
-          })
-            .then((res) => res.json())
-            .then((data) => {
-              setIsReconnecting(false);
-              if (data.success && data.player && data.room) {
-                setPlayerId(data.player.id);
-                setSessionToken(data.player.sessionToken || parsed.sessionToken);
-                setPlayerName(data.player.name);
-                setIsJoined(true);
-                setRoom(data.room);
-                setErrorMsg(''); // Clean stale errors on successful session restoration
-                sound.playChime();
-              }
-            })
-            .catch(() => setIsReconnecting(false));
+    const parsed = getStoredSession();
+    if (parsed?.playerId && parsed?.sessionToken) {
+      restoreSessionFromStorage().then((restored) => {
+        if (restored) {
+          sound.playChime();
         }
-      } catch {
-        setIsReconnecting(false);
-      }
+      });
     }
-  }, [roomCode, storageKey]);
+  }, [getStoredSession, restoreSessionFromStorage]);
 
   // 2. Poll room state every 1.5 seconds for synchronized state replication
   useEffect(() => {
@@ -160,23 +181,79 @@ export function RoomClient({ roomCode }: RoomClientProps) {
   useEffect(() => {
     if (!isJoined || !playerId) return;
 
-    const interval = setInterval(() => {
-      fetch('/api/rooms/heartbeat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ roomCode, playerId }),
-      })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.room) {
-            setRoom(data.room);
+    const stored = getStoredSession();
+    const activeToken =
+      sessionToken || (stored?.playerId === playerId ? stored.sessionToken || '' : '');
+
+    if (!activeToken) {
+      // Token missing: attempt existing reconnect flow if stored credentials exist, else mark unauthenticated
+      if (stored?.playerId && stored?.sessionToken) {
+        restoreSessionFromStorage().then((restored) => {
+          if (!restored) {
+            setIsJoined(false);
+            setPlayerId('');
+            setSessionToken('');
           }
-        })
-        .catch(() => {});
+        });
+      } else {
+        setIsJoined(false);
+        setPlayerId('');
+        setSessionToken('');
+      }
+      return;
+    }
+
+    if (!sessionToken && activeToken) {
+      setSessionToken(activeToken);
+    }
+
+    const sendHeartbeat = async () => {
+      try {
+        const res = await fetch('/api/rooms/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roomCode, playerId, sessionToken: activeToken }),
+        });
+        const data = await res.json();
+
+        if (res.status === 403 || data.code === 'PERMISSION_DENIED') {
+          const restored = await restoreSessionFromStorage();
+          if (!restored) {
+            setIsJoined(false);
+            setPlayerId('');
+            setSessionToken('');
+            if (typeof window !== 'undefined') {
+              localStorage.removeItem(storageKey);
+              localStorage.removeItem(legacyStorageKey);
+            }
+            setErrorMsg(data.error || 'Session expired or unauthorized. Please rejoin the room.');
+          }
+          return;
+        }
+
+        if (data.success && data.room) {
+          setRoom(data.room);
+        }
+      } catch {
+        // Network error - preserve state until next heartbeat or reconnect
+      }
+    };
+
+    const interval = setInterval(() => {
+      void sendHeartbeat();
     }, 10000);
 
     return () => clearInterval(interval);
-  }, [isJoined, playerId, roomCode]);
+  }, [
+    isJoined,
+    playerId,
+    sessionToken,
+    roomCode,
+    storageKey,
+    legacyStorageKey,
+    getStoredSession,
+    restoreSessionFromStorage,
+  ]);
 
   // 4. Generate QR Code on Mount
   useEffect(() => {

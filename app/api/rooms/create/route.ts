@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
       roomCode,
       hostPlayerId,
       sessionToken,
-      room,
+      room: roomEngine.sanitizeRoomForPlayer(room, hostPlayerId),
     });
   } catch {
     return NextResponse.json({ success: false, error: 'Failed to create room.' }, { status: 400 });

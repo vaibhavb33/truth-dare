@@ -53,7 +53,7 @@ export async function POST(request: NextRequest) {
       roomCode: result.room?.roomCode,
       playerId: result.playerId,
       sessionToken: result.sessionToken,
-      room: result.room,
+      room: result.room ? roomEngine.sanitizeRoomForPlayer(result.room, result.playerId) : undefined,
     });
   } catch {
     return NextResponse.json(

@@ -32,11 +32,13 @@ export async function POST(request: NextRequest) {
 
     if (!result.success) {
       const httpStatus =
-        result.code === 'ROOM_NOT_FOUND'
-          ? 404
-          : result.code === 'ROOM_EXPIRED'
-          ? 410
-          : 400;
+        result.code === 'PERMISSION_DENIED'
+          ? 403
+          : result.code === 'ROOM_NOT_FOUND'
+            ? 404
+            : result.code === 'ROOM_EXPIRED'
+              ? 410
+              : 400;
 
       return NextResponse.json(
         { success: false, code: result.code, error: result.error },
@@ -49,8 +51,8 @@ export async function POST(request: NextRequest) {
       roomId: result.room?.id,
       roomCode: result.room?.roomCode,
       playerId: result.player?.id,
-      player: result.player,
-      room: result.room,
+      player: result.player ? roomEngine.sanitizePlayer(result.player) : undefined,
+      room: result.room ? roomEngine.sanitizeRoomForPlayer(result.room, result.player?.id) : undefined,
     });
   } catch {
     return NextResponse.json(
