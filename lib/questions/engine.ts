@@ -1,6 +1,6 @@
 import { Question, GameType, CategoryId, QuestionType, SupportedLanguageCode, QuestionCategory } from '@/types';
 import { ALL_QUESTIONS, LEGACY_CATEGORY_MAP } from './database';
-import { cleanQuestion } from './cleanPrompt';
+import { cleanQuestion, getCanonicalPromptKey } from './cleanPrompt';
 import { ShuffleBag } from './shuffleBag';
 
 export interface DrawCardParams {
@@ -65,6 +65,15 @@ export class QuestionEngine {
       isFamilySafe = false,
     } = params;
     const drawnSet = new Set(excludeIds);
+    const drawnCanonicalKeys = new Set<string>();
+    if (drawnSet.size > 0) {
+      for (const existing of this.questions) {
+        if (drawnSet.has(existing.id)) {
+          const key = getCanonicalPromptKey(existing.prompt || existing.question_text);
+          if (key) drawnCanonicalKeys.add(key);
+        }
+      }
+    }
 
     // Target language: if unspecified, defaults to 'en' for backward compatibility
     const targetLang: SupportedLanguageCode = language || 'en';
@@ -111,8 +120,12 @@ export class QuestionEngine {
         if (q.isNsfw || q.content_rating === 'R-18') return false;
       }
 
-      // 7. Anti-repetition: exclude cards already drawn in this session
+      // 7. Anti-repetition: exclude cards already drawn in this session by ID OR canonical prompt key
       if (drawnSet.has(q.id)) return false;
+      if (drawnCanonicalKeys.size > 0) {
+        const key = getCanonicalPromptKey(q.prompt || q.question_text);
+        if (key && drawnCanonicalKeys.has(key)) return false;
+      }
 
       return true;
     });

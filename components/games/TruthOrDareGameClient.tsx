@@ -17,11 +17,23 @@ import {
   Trophy,
   Edit3,
   UserCheck,
+  Sparkles,
+  Check,
+  Compass,
 } from 'lucide-react';
 import { Card3D } from '@/components/game/Card3D';
 import { DareTimerRing } from '@/components/game/DareTimerRing';
 import { AgeGateModal } from '@/components/game/AgeGateModal';
 import { triggerConfetti } from '@/components/game/ConfettiCelebration';
+import { TruthOrDareBottleSetup } from '@/components/games/TruthOrDareBottleSetup';
+import { TruthOrDareBottleArena } from '@/components/games/TruthOrDareBottleArena';
+import {
+  addBottlePlayer,
+  canStartBottleGame,
+  removeBottlePlayer,
+  updateBottlePlayerName,
+} from '@/lib/games/bottlePlayerSetup';
+import { TruthOrDarePointerStyle } from '@/lib/games/bottleSpinMath';
 import { Button } from '@/components/ui/Button';
 import { sound } from '@/lib/audio/soundSynthesizer';
 import { speechService } from '@/lib/voice/speechService';
@@ -103,11 +115,53 @@ function TruthOrDareInner() {
     };
   }, [isPlaying]);
   const [selectedCategory, setSelectedCategory] = useState<CategoryId>(initialCategory);
+  const [playMode, setPlayMode] = useState<'classic' | 'bottle'>('classic');
+  const [pointerStyle, setPointerStyle] = useState<TruthOrDarePointerStyle>('bottle');
+  const [bottlePlayers, setBottlePlayers] = useState<Player[]>([]);
   const [timerSeconds, setTimerSeconds] = useState<number>(30);
   const [players, setPlayers] = useState<Player[]>([
     { id: 'p1', name: 'Player 1', score: 0, skips: 0 },
     { id: 'p2', name: 'Player 2', score: 0, skips: 0 },
   ]);
+
+  // Preserve Spin the Bottle / Arrow player list, pointer style, and drawn deck history within session
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const savedPlayers = sessionStorage.getItem('playtruthndare_tod_bottle_players');
+      if (savedPlayers) {
+        const parsed = JSON.parse(savedPlayers);
+        if (Array.isArray(parsed)) {
+          setBottlePlayers(parsed);
+        }
+      }
+      const savedStyle = sessionStorage.getItem('playtruthndare_tod_pointer_style');
+      if (savedStyle === 'bottle' || savedStyle === 'arrow') {
+        setPointerStyle(savedStyle);
+      }
+      const savedDrawn = sessionStorage.getItem('playtruthndare_tod_drawn_ids');
+      if (savedDrawn) {
+        const parsedDrawn = JSON.parse(savedDrawn);
+        if (Array.isArray(parsedDrawn)) {
+          setDrawnCardIds(parsedDrawn.filter((id): id is string => typeof id === 'string'));
+        }
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      sessionStorage.setItem('playtruthndare_tod_bottle_players', JSON.stringify(bottlePlayers));
+    } catch {}
+  }, [bottlePlayers]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      sessionStorage.setItem('playtruthndare_tod_pointer_style', pointerStyle);
+    } catch {}
+  }, [pointerStyle]);
   const [newPlayerName, setNewPlayerName] = useState('');
   const [showAgeGate, setShowAgeGate] = useState(false);
   const [showManagePlayersModal, setShowManagePlayersModal] = useState(false);
@@ -138,6 +192,13 @@ function TruthOrDareInner() {
   const [showSummaryModal, setShowSummaryModal] = useState(false);
   const [categoryUnavailableNotice, setCategoryUnavailableNotice] = useState<string | null>(null);
   const [, startTransition] = useTransition();
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      sessionStorage.setItem('playtruthndare_tod_drawn_ids', JSON.stringify(drawnCardIds));
+    } catch {}
+  }, [drawnCardIds]);
 
   // Categories Metadata with Localized Names
   const categoriesList = [
@@ -200,9 +261,26 @@ function TruthOrDareInner() {
     setSelectedCategory('spicy-18');
   };
 
-  // Add / Remove Players
+  const activeRoster = playMode === 'bottle' ? bottlePlayers : players;
+  const setActiveRoster = playMode === 'bottle' ? setBottlePlayers : setPlayers;
+
+  // Add / Remove Players (works for both Classic and Bottle/Arrow rosters)
   const handleAddPlayer = (e: React.FormEvent) => {
     e.preventDefault();
+    if (playMode === 'bottle') {
+      const result = addBottlePlayer(newPlayerName, bottlePlayers);
+      if (result.error) {
+        setPlayerNameError(result.error);
+        sound.triggerHaptic(20);
+        return;
+      }
+      setBottlePlayers(result.players);
+      setNewPlayerName('');
+      setPlayerNameError('');
+      sound.triggerHaptic(15);
+      return;
+    }
+
     if (!newPlayerName.trim()) return;
     const newPlayer: Player = {
       id: 'p-' + Date.now(),
@@ -216,13 +294,17 @@ function TruthOrDareInner() {
   };
 
   const handleRemovePlayer = (id: string) => {
-    if (players.length <= 2) return;
-    setPlayers(players.filter((p) => p.id !== id));
+    if (activeRoster.length <= 2) return;
+    if (playMode === 'bottle') {
+      setBottlePlayers(removeBottlePlayer(id, bottlePlayers));
+    } else {
+      setPlayers(players.filter((p) => p.id !== id));
+    }
     sound.triggerHaptic(15);
   };
 
   const handleStartEditPlayer = (playerIdToEdit: string) => {
-    const target = players.find((p) => p.id === playerIdToEdit);
+    const target = activeRoster.find((p) => p.id === playerIdToEdit);
     if (!target) return;
     setEditingPlayerId(target.id);
     setEditingPlayerNameInput(target.name);
@@ -234,6 +316,22 @@ function TruthOrDareInner() {
   const handleSavePlayerName = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!editingPlayerId) return;
+
+    if (playMode === 'bottle') {
+      const result = updateBottlePlayerName(editingPlayerId, editingPlayerNameInput, bottlePlayers);
+      if (result.error) {
+        setPlayerNameError(result.error);
+        sound.triggerHaptic(20);
+        return;
+      }
+      setBottlePlayers(result.players);
+      sound.playChime();
+      sound.triggerHaptic(15);
+      setEditingPlayerId(null);
+      setEditingPlayerNameInput('');
+      setPlayerNameError('');
+      return;
+    }
 
     const cleanName = editingPlayerNameInput.trim().replace(/\s+/g, ' ');
     if (!cleanName) {
@@ -267,7 +365,7 @@ function TruthOrDareInner() {
     setPlayerNameError('');
   };
 
-  // Start Session
+  // Start Session (Classic Mode — keeps active session drawn history so questions never repeat)
   const handleStartGame = () => {
     sound.triggerHaptic(25);
     sound.playChime();
@@ -275,13 +373,33 @@ function TruthOrDareInner() {
     setIsFlipped(false);
     setCurrentCard(null);
     setActivePlayerIndex(0);
-    setDrawnCardIds([]);
     setIsDeckExhausted(false);
     setCategoryUnavailableNotice(null);
     trackGameStarted({
       game_id: 'truth-or-dare',
       game_name: 'Truth or Dare',
       mode: players.length > 1 ? 'pass_and_play' : 'solo',
+    });
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+  };
+
+  // Start Session (Bottle / Arrow Spin Mode — keeps active session drawn history so questions never repeat)
+  const handleStartBottleGame = () => {
+    if (!canStartBottleGame(bottlePlayers)) return;
+    sound.triggerHaptic(25);
+    sound.playChime();
+    setIsPlaying(true);
+    setIsFlipped(false);
+    setCurrentCard(null);
+    setActivePlayerIndex(0);
+    setIsDeckExhausted(false);
+    setCategoryUnavailableNotice(null);
+    trackGameStarted({
+      game_id: 'truth-or-dare',
+      game_name: pointerStyle === 'arrow' ? 'Truth or Dare (Arrow Spin)' : 'Truth or Dare (Spin the Bottle)',
+      mode: 'pass_and_play',
     });
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, behavior: 'instant' });
@@ -321,7 +439,7 @@ function TruthOrDareInner() {
 
       setCategoryUnavailableNotice(null);
       setCurrentCard(card);
-      setDrawnCardIds((prev) => [...prev, card.id]);
+      setDrawnCardIds((prev) => (prev.includes(card.id) ? prev : [...prev, card.id]));
       setIsFlipped(true);
 
       if (type === 'truth') {
@@ -345,8 +463,8 @@ function TruthOrDareInner() {
     sound.triggerHaptic(20);
     sound.playChime();
 
-    // Increment player score
-    setPlayers((prev) =>
+    // Increment selected player score
+    setActiveRoster((prev) =>
       prev.map((p, idx) => (idx === activePlayerIndex ? { ...p, score: p.score + 10 } : p))
     );
 
@@ -357,8 +475,8 @@ function TruthOrDareInner() {
   const handleSkipTurn = () => {
     sound.triggerHaptic(15);
 
-    // Increment player skip count
-    setPlayers((prev) =>
+    // Increment selected player skip count
+    setActiveRoster((prev) =>
       prev.map((p, idx) => (idx === activePlayerIndex ? { ...p, skips: p.skips + 1 } : p))
     );
 
@@ -369,7 +487,9 @@ function TruthOrDareInner() {
     speechService.stop();
     setIsFlipped(false);
     setCurrentCard(null);
-    setActivePlayerIndex((prev) => (prev + 1) % players.length);
+    if (playMode === 'classic') {
+      setActivePlayerIndex((prev) => (prev + 1) % players.length);
+    }
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -379,13 +499,18 @@ function TruthOrDareInner() {
   const handleResetSession = () => {
     sound.triggerHaptic(15);
     setDrawnCardIds([]);
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.removeItem('playtruthndare_tod_drawn_ids');
+      } catch {}
+    }
     setIsDeckExhausted(false);
     setShowSummaryModal(false);
     setIsFlipped(false);
     setCurrentCard(null);
   };
 
-  const activePlayer = players[activePlayerIndex] || players[0];
+  const activePlayer = activeRoster[activePlayerIndex] || activeRoster[0] || players[0];
 
   return (
     <div className="w-full flex-1 flex flex-col items-center justify-start p-2.5 sm:p-4 md:p-8 max-w-4xl lg:max-w-5xl mx-auto">
@@ -418,6 +543,129 @@ function TruthOrDareInner() {
             <LanguageSelector variant="gameSetup" />
           </div>
 
+          {/* 0. Mode Selection: Classic Mode, Bottle Spin, Arrow Spin */}
+          <div className="space-y-3">
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              Select Game Mode:
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
+              <button
+                type="button"
+                data-testid="mode-bottle-btn"
+                aria-pressed={playMode === 'bottle' && pointerStyle === 'bottle'}
+                onClick={() => {
+                  sound.triggerHaptic(12);
+                  setPlayMode('bottle');
+                  setPointerStyle('bottle');
+                }}
+                className={`p-3.5 rounded-2xl border text-left transition-all flex items-start justify-between gap-2.5 ${
+                  playMode === 'bottle' && pointerStyle === 'bottle'
+                    ? 'bg-brand-500/20 border-brand-400 text-white shadow-glow-brand ring-1 ring-brand-400/40'
+                    : 'bg-surface-elevated hover:bg-surface-highlight border-white/10 text-slate-300'
+                }`}
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-truth-500/20 border border-truth-400/30 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-4 h-4 text-truth-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p className="font-display font-bold text-sm text-white">Bottle Spin</p>
+                      <span className="px-1.5 py-0.5 rounded-full bg-brand-500/25 text-brand-300 text-[9px] font-extrabold uppercase">
+                        New
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                      Spin a glass bottle in the ring to pick who plays next.
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
+                    playMode === 'bottle' && pointerStyle === 'bottle'
+                      ? 'bg-brand-500 border-brand-400 text-white'
+                      : 'border-slate-600'
+                  }`}
+                >
+                  {playMode === 'bottle' && pointerStyle === 'bottle' && <Check className="w-2.5 h-2.5" />}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="mode-arrow-btn"
+                aria-pressed={playMode === 'bottle' && pointerStyle === 'arrow'}
+                onClick={() => {
+                  sound.triggerHaptic(12);
+                  setPlayMode('bottle');
+                  setPointerStyle('arrow');
+                }}
+                className={`p-3.5 rounded-2xl border text-left transition-all flex items-start justify-between gap-2.5 ${
+                  playMode === 'bottle' && pointerStyle === 'arrow'
+                    ? 'bg-brand-500/20 border-brand-400 text-white shadow-glow-brand ring-1 ring-brand-400/40'
+                    : 'bg-surface-elevated hover:bg-surface-highlight border-white/10 text-slate-300'
+                }`}
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-brand-500/20 border border-brand-400/30 flex items-center justify-center shrink-0">
+                    <Compass className="w-4 h-4 text-brand-300" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-display font-bold text-sm text-white">Arrow Spin</p>
+                    <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                      Spin a glowing arrow pointer around your player circle.
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
+                    playMode === 'bottle' && pointerStyle === 'arrow'
+                      ? 'bg-brand-500 border-brand-400 text-white'
+                      : 'border-slate-600'
+                  }`}
+                >
+                  {playMode === 'bottle' && pointerStyle === 'arrow' && <Check className="w-2.5 h-2.5" />}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="mode-classic-btn"
+                aria-pressed={playMode === 'classic'}
+                onClick={() => {
+                  sound.triggerHaptic(12);
+                  setPlayMode('classic');
+                }}
+                className={`p-3.5 rounded-2xl border text-left transition-all flex items-start justify-between gap-2.5 ${
+                  playMode === 'classic'
+                    ? 'bg-brand-500/20 border-brand-400 text-white shadow-glow-brand ring-1 ring-brand-400/40'
+                    : 'bg-surface-elevated hover:bg-surface-highlight border-white/10 text-slate-300'
+                }`}
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-dare-500/20 border border-dare-400/30 flex items-center justify-center shrink-0">
+                    <Flame className="w-4 h-4 text-dare-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-display font-bold text-sm text-white">Classic Mode</p>
+                    <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                      Take sequential turns with 3D flip Truth or Dare cards.
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
+                    playMode === 'classic'
+                      ? 'bg-brand-500 border-brand-400 text-white'
+                      : 'border-slate-600'
+                  }`}
+                >
+                  {playMode === 'classic' && <Check className="w-2.5 h-2.5" />}
+                </span>
+              </button>
+            </div>
+          </div>
+
           {/* 1. Category Selection */}
           <div className="space-y-3">
             <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
@@ -443,111 +691,197 @@ function TruthOrDareInner() {
             </div>
           </div>
 
-          {/* 2. Player Roster Management */}
-          <div className="space-y-3">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              2. {t('game.players')} ({players.length}):
-            </label>
+          {playMode === 'classic' ? (
+            <>
+              {/* 2. Player Roster Management (Classic Mode — Preserved) */}
+              <div className="space-y-3">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                  2. {t('game.players')} ({players.length}):
+                </label>
 
-            {/* Chips List */}
-            <div className="flex flex-wrap gap-1.5 sm:gap-2">
-              {players.map((p) => (
-                <div
-                  key={p.id}
-                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-surface-highlight border border-white/10 text-xs font-semibold text-white max-w-full group hover:border-brand-500/40 transition-colors"
-                >
-                  <span className="max-w-[110px] sm:max-w-[180px] truncate">{p.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => handleStartEditPlayer(p.id)}
-                    className="text-slate-400 hover:text-brand-300 ml-0.5 shrink-0 p-0.5 rounded-lg hover:bg-white/5 transition-colors"
-                    title={`Edit ${p.name}`}
-                    aria-label={`Edit ${p.name}`}
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                  </button>
-                  {players.length > 2 && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemovePlayer(p.id)}
-                      className="text-slate-400 hover:text-rose-400 shrink-0 p-0.5 rounded-lg hover:bg-white/5 transition-colors"
-                      aria-label={`Remove ${p.name}`}
-                      title={`Remove ${p.name}`}
+                {/* Chips List */}
+                <div className="flex flex-wrap gap-1.5 sm:gap-2">
+                  {players.map((p) => (
+                    <div
+                      key={p.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-surface-highlight border border-white/10 text-xs font-semibold text-white max-w-full group hover:border-brand-500/40 transition-colors"
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                      <span className="max-w-[110px] sm:max-w-[180px] truncate">{p.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditPlayer(p.id)}
+                        className="text-slate-400 hover:text-brand-300 ml-0.5 shrink-0 p-0.5 rounded-lg hover:bg-white/5 transition-colors"
+                        title={`Edit ${p.name}`}
+                        aria-label={`Edit ${p.name}`}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      {players.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePlayer(p.id)}
+                          className="text-slate-400 hover:text-rose-400 shrink-0 p-0.5 rounded-lg hover:bg-white/5 transition-colors"
+                          aria-label={`Remove ${p.name}`}
+                          title={`Remove ${p.name}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
 
-            {/* Add Player Input Form */}
-            <form onSubmit={handleAddPlayer} className="flex gap-1.5 sm:gap-2">
-              <input
-                type="text"
-                placeholder={t('game.playerNamePlaceholder')}
-                value={newPlayerName}
-                onChange={(e) => setNewPlayerName(e.target.value)}
-                maxLength={20}
-                className="flex-1 min-w-0 h-10 sm:h-11 px-3 sm:px-4 rounded-xl bg-surface-elevated border border-white/10 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-brand-400"
-              />
-              <Button type="submit" variant="secondary" size="md" className="gap-1 sm:gap-1.5 shrink-0 px-2.5 sm:px-4 text-xs font-semibold h-10 sm:h-11">
-                <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span className="truncate">{t('game.addPlayer')}</span>
-              </Button>
-            </form>
-          </div>
+                {/* Add Player Input Form */}
+                <form onSubmit={handleAddPlayer} className="flex gap-1.5 sm:gap-2">
+                  <input
+                    type="text"
+                    placeholder={t('game.playerNamePlaceholder')}
+                    value={newPlayerName}
+                    onChange={(e) => setNewPlayerName(e.target.value)}
+                    maxLength={20}
+                    className="flex-1 min-w-0 h-10 sm:h-11 px-3 sm:px-4 rounded-xl bg-surface-elevated border border-white/10 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-brand-400"
+                  />
+                  <Button type="submit" variant="secondary" size="md" className="gap-1 sm:gap-1.5 shrink-0 px-2.5 sm:px-4 text-xs font-semibold h-10 sm:h-11">
+                    <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                    <span className="truncate">{t('game.addPlayer')}</span>
+                  </Button>
+                </form>
+              </div>
 
-          {/* 3. Dare Timer Settings */}
-          <div className="space-y-3">
-            <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              3. {t('game.timerDuration')}:
-            </label>
-            <div className="grid grid-cols-4 gap-2">
-              {[0, 15, 30, 60].map((sec) => (
-                <button
-                  key={sec}
-                  onClick={() => setTimerSeconds(sec)}
-                  className={`py-2.5 rounded-xl border text-xs font-bold transition-colors ${timerSeconds === sec
-                    ? 'bg-brand-500 text-white border-brand-400'
-                    : 'bg-surface-elevated text-slate-400 border-white/10 hover:text-white'
-                    }`}
+              {/* 3. Dare Timer Settings */}
+              <div className="space-y-3">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                  3. {t('game.timerDuration')}:
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {[0, 15, 30, 60].map((sec) => (
+                    <button
+                      key={sec}
+                      onClick={() => setTimerSeconds(sec)}
+                      className={`py-2.5 rounded-xl border text-xs font-bold transition-colors ${timerSeconds === sec
+                        ? 'bg-brand-500 text-white border-brand-400'
+                        : 'bg-surface-elevated text-slate-400 border-white/10 hover:text-white'
+                        }`}
+                    >
+                      {sec === 0 ? 'Off' : `${sec}s`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Start CTA */}
+              <div className="space-y-3 pt-1">
+                <Button
+                  data-testid="launch-game-btn"
+                  variant="primary"
+                  size="xl"
+                  onClick={handleStartGame}
+                  className="w-full text-lg font-bold"
                 >
-                  {sec === 0 ? 'Off' : `${sec}s`}
-                </button>
-              ))}
-            </div>
-          </div>
+                  {t('game.launchGame')} →
+                </Button>
 
-          {/* Start CTA */}
-          <div className="space-y-3 pt-1">
-            <Button
-              data-testid="launch-game-btn"
-              variant="primary"
-              size="xl"
-              onClick={handleStartGame}
-              className="w-full text-lg font-bold"
-            >
-              {t('game.launchGame')} →
-            </Button>
+                <div className="relative flex py-1 items-center">
+                  <div className="flex-grow border-t border-white/10"></div>
+                  <span className="flex-shrink mx-4 text-xs text-slate-500 uppercase tracking-wider">or play with remote friends</span>
+                  <div className="flex-grow border-t border-white/10"></div>
+                </div>
 
-            <div className="relative flex py-1 items-center">
-              <div className="flex-grow border-t border-white/10"></div>
-              <span className="flex-shrink mx-4 text-xs text-slate-500 uppercase tracking-wider">or play with remote friends</span>
-              <div className="flex-grow border-t border-white/10"></div>
-            </div>
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  onClick={handleHostMultiplayer}
+                  disabled={isHostingRoom}
+                  className="w-full font-bold"
+                >
+                  {isHostingRoom ? 'Creating Room...' : '🌐 Host Online Party Room →'}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* 2. Dare Timer Settings (Shared for Spin the Bottle) */}
+              <div className="space-y-3">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                  2. {t('game.timerDuration')}:
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {[0, 15, 30, 60].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setTimerSeconds(sec)}
+                      className={`py-2.5 rounded-xl border text-xs font-bold transition-colors ${timerSeconds === sec
+                        ? 'bg-brand-500 text-white border-brand-400'
+                        : 'bg-surface-elevated text-slate-400 border-white/10 hover:text-white'
+                        }`}
+                    >
+                      {sec === 0 ? 'Off' : `${sec}s`}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-            <Button
-              variant="secondary"
-              size="lg"
-              onClick={handleHostMultiplayer}
-              disabled={isHostingRoom}
-              className="w-full font-bold"
-            >
-              {isHostingRoom ? 'Creating Room...' : '🌐 Host Online Party Room →'}
-            </Button>
-          </div>
+              {/* 3. Dedicated Reusable Spin the Bottle / Arrow Player Setup */}
+              <TruthOrDareBottleSetup
+                players={bottlePlayers}
+                onPlayersChange={setBottlePlayers}
+                onStartGame={handleStartBottleGame}
+                title={pointerStyle === 'arrow' ? 'Players Around the Arrow' : 'Players Around the Bottle'}
+                subtitle={
+                  pointerStyle === 'arrow'
+                    ? 'Add 2 to 12 players to sit in the ring before spinning the arrow.'
+                    : 'Add 2 to 12 players to sit in the ring before spinning the bottle.'
+                }
+                startButtonLabel={
+                  pointerStyle === 'arrow'
+                    ? 'Spin the Arrow — Start Game →'
+                    : 'Spin the Bottle — Start Game →'
+                }
+              />
+            </>
+          )}
         </div>
+      ) : playMode === 'bottle' ? (
+        /* =========================================================
+            VIEW B1: BOTTLE / ARROW SPIN INTERACTIVE ARENA
+           ========================================================= */
+        <TruthOrDareBottleArena
+          players={bottlePlayers}
+          pointerStyle={pointerStyle}
+          onPointerStyleChange={setPointerStyle}
+          selectedPlayerIndex={activePlayerIndex}
+          onSelectPlayerIndex={setActivePlayerIndex}
+          currentCard={currentCard}
+          isFlipped={isFlipped}
+          onChooseType={(type) => handleChooseType(type, false)}
+          onListenType={(type) => handleChooseType(type, true)}
+          onCompleteTurn={handleCompleteTurn}
+          onSkipTurn={handleSkipTurn}
+          drawnCount={drawnCardIds.length}
+          onResetDeck={handleResetSession}
+          onOpenEditPlayers={() => {
+            setEditingPlayerId(null);
+            setPlayerNameError('');
+            setShowManagePlayersModal(true);
+            sound.triggerHaptic(10);
+          }}
+          onBackToSetup={() => {
+            speechService.stop();
+            setIsFlipped(false);
+            setCurrentCard(null);
+            setIsPlaying(false);
+            if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'instant' });
+          }}
+          timerSeconds={timerSeconds}
+          labels={{
+            backToSetup: t('game.backToSetup'),
+            skipQuestion: t('game.skipQuestion'),
+            completedDare: t('game.completedDare'),
+            revealQuestion: t('game.revealQuestion'),
+            playerTurn: (name) => t('game.playerTurn', { name }),
+          }}
+        />
       ) : (
         /* =========================================================
             VIEW B: ACTIVE GAMEPLAY SCREEN (Distraction-Free)
@@ -677,7 +1011,7 @@ function TruthOrDareInner() {
             {!categoryUnavailableNotice && (
               <div className="p-3.5 sm:p-4 rounded-2xl bg-canvas-base border border-white/5 space-y-2 text-left max-h-48 overflow-y-auto custom-scrollbar">
                 <p className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">Final Scores:</p>
-                {players
+                {activeRoster
                   .slice()
                   .sort((a, b) => b.score - a.score)
                   .map((p, idx) => (
@@ -734,7 +1068,7 @@ function TruthOrDareInner() {
                   <p className="text-[11px] text-slate-400">
                     {editingPlayerId
                       ? 'Update the player name for this game session.'
-                      : `${players.length} players currently in the game.`}
+                      : `${activeRoster.length} players currently in the game.`}
                   </p>
                 </div>
               </div>
@@ -819,7 +1153,7 @@ function TruthOrDareInner() {
               /* PLAYER ROSTER LIST */
               <div className="space-y-3 pt-1">
                 <div className="space-y-2 max-h-56 overflow-y-auto custom-scrollbar pr-1">
-                  {players.map((p, idx) => (
+                  {activeRoster.map((p, idx) => (
                     <div
                       key={p.id}
                       className="flex items-center justify-between p-2.5 rounded-xl bg-canvas-base border border-white/5 hover:border-white/10 transition-colors"
@@ -847,7 +1181,7 @@ function TruthOrDareInner() {
                           <span>Edit</span>
                         </button>
 
-                        {players.length > 2 && (
+                        {activeRoster.length > 2 && (
                           <button
                             type="button"
                             onClick={() => handleRemovePlayer(p.id)}
